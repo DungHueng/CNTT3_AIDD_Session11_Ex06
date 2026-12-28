@@ -32,7 +32,7 @@ const send = (response, status, body) => {
 };
 
 // Ngày giờ không kèm múi giờ được hiểu theo giờ của máy chạy máy chủ.
-const hasStarted = ({date, startTime}) => !(new Date(`${date}T${startTime}`) > new Date());
+const isUpcoming = ({date, startTime}) => new Date(`${date}T${startTime}`) > new Date();
 
 const sendStatic = (response, filePath, headOnly) => {
   const ext = extname(filePath).toLowerCase();
@@ -199,29 +199,20 @@ createServer(async (request, response) => {
     const existing = db.prepare('SELECT id, status, series_id AS seriesId, date, start_time AS startTime FROM bookings WHERE id = ?').get(bookingId);
     if (!existing) return send(response, 404, {error: 'Không tìm thấy lịch đặt'});
 
-    let cancelledIds = [];
+    let bookedTargets = existing.status === 'booked' ? [existing] : [];
     if (scope === 'following' && existing.seriesId) {
-      const remaining = db
+      bookedTargets = db
         .prepare("SELECT id, date, start_time AS startTime FROM bookings WHERE series_id = ? AND date >= ? AND status = 'booked' ORDER BY date ASC, id ASC")
         .all(existing.seriesId, existing.date);
-      cancelledIds = remaining.filter((row) => !hasStarted(row)).map((row) => row.id);
-      if (remaining.length > 0 && cancelledIds.length === 0) {
-        return send(response, 409, {error: 'Không thể hủy lịch đã bắt đầu hoặc đã qua'});
-      }
-      if (cancelledIds.length > 0) {
-        db.prepare(`UPDATE bookings SET status = 'cancelled' WHERE id IN (${cancelledIds.map(() => '?').join(', ')})`).run(
-          ...cancelledIds,
-        );
-      }
-    } else {
-      if (existing.status === 'booked') {
-        if (hasStarted(existing)) {
-          return send(response, 409, {error: 'Không thể hủy lịch đã bắt đầu hoặc đã qua'});
-        }
-        db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
-        cancelledIds = [bookingId];
-      }
     }
+
+    const cancelledIds = bookedTargets.filter(isUpcoming).map((booking) => booking.id);
+    if (bookedTargets.length > 0 && cancelledIds.length === 0) {
+      return send(response, 409, {error: 'Không thể hủy lịch đã bắt đầu hoặc đã qua'});
+    }
+
+    const placeholders = cancelledIds.map(() => '?').join(', ');
+    db.prepare(`UPDATE bookings SET status = 'cancelled' WHERE id IN (${placeholders})`).run(...cancelledIds);
 
     const status = cancelledIds.includes(bookingId) ? 'cancelled' : existing.status;
     return send(response, 200, {ok: true, id: bookingId, status, cancelledIds});
